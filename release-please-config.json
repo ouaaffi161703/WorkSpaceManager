@@ -1,0 +1,50 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "simple",
+  "include-component-in-tag": true,
+  "separate-pull-requests": true,
+  "bump-minor-pre-major": false,
+  "changelog-sections": [
+    {
+      "type": "feat",
+      "section": "Nuevas funcionalidades"
+    },
+    {
+      "type": "fix",
+      "section": "Correcciones"
+    },
+    {
+      "type": "perf",
+      "section": "Rendimiento"
+    },
+    {
+      "type": "deps",
+      "section": "Dependencias"
+    },
+    {
+      "type": "chore",
+      "section": "Mantenimiento",
+      "hidden": true
+    }
+  ],
+  "packages": {
+    "services/api-gateway": {
+      "component": "api-gateway"
+    },
+    "services/booking": {
+      "component": "booking"
+    },
+    "services/space-management": {
+      "component": "space-management"
+    },
+    "services/identity": {
+      "component": "identity"
+    },
+    "services/audit": {
+      "component": "audit"
+    },
+    "shared": {
+      "component": "shared"
+    }
+  }
+}

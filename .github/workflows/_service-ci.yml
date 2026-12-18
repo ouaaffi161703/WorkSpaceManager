@@ -1,0 +1,299 @@
+# Pipeline reutilizable de CI para UN servicio. Lo invoca ci.yml una vez por cada
+# servicio afectado. Cada etapa es un job independiente (runner limpio y aislado),
+# así un fallo de calidad no bloquea la ejecución de las pruebas y viceversa.
+name: _service-ci
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: "Nombre del servicio (carpeta dentro de services/)"
+        required: true
+        type: string
+      min_coverage:
+        description: "Cobertura mínima de líneas (%) para pasar el control de calidad"
+        required: false
+        type: number
+        default: 10
+      enforce_clean_code:
+        description: "Si es true, los problemas de formato rompen el pipeline"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: "8.0.x"
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  SVC: ${{ inputs.service }}
+  SVC_DIR: services/${{ inputs.service }}
+
+jobs:
+  build:
+    name: ${{ inputs.service }} · build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: Restaurar y compilar
+        run: |
+          dotnet restore "$SVC_DIR/src"
+          dotnet build "$SVC_DIR/src" -c Release --no-restore 2>&1 | tee build.log
+          warnings=$(grep -cE "warning [A-Z]+[0-9]+" build.log || true)
+          echo "## 🛠️ $SVC: compilación correcta ($warnings avisos de los analizadores)" >> "$GITHUB_STEP_SUMMARY"
+
+  unit-tests:
+    name: ${{ inputs.service }} · pruebas unitarias
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: Ejecutar pruebas unitarias
+        run: |
+          shopt -s nullglob
+          projects=("$SVC_DIR"/tests/*UnitTests*/*.csproj)
+          if [ ${#projects[@]} -eq 0 ]; then
+            echo "::warning title=Sin pruebas unitarias::$SVC_DIR no tiene proyecto de pruebas unitarias"
+            echo "## ⚠️ $SVC: no tiene pruebas unitarias" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for p in "${projects[@]}"; do
+            dotnet test "$p" -c Release \
+              --collect:"XPlat Code Coverage;Format=cobertura,opencover" \
+              --results-directory TestResults/unit \
+              --logger "trx;LogFilePrefix=unit" \
+              --logger "console;verbosity=normal"
+          done
+      - name: Informe de pruebas
+        if: always()
+        uses: dorny/test-reporter@v1
+        continue-on-error: true
+        with:
+          name: ${{ inputs.service }} · resultados unitarias
+          path: "TestResults/unit/*.trx"
+          reporter: dotnet-trx
+          fail-on-empty: false
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-results-${{ inputs.service }}
+          path: TestResults/unit
+          if-no-files-found: ignore
+
+  integration-tests:
+    name: ${{ inputs.service }} · pruebas de integración
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: Ejecutar pruebas de integración
+        run: |
+          shopt -s nullglob
+          projects=("$SVC_DIR"/tests/*IntegrationTests*/*.csproj)
+          if [ ${#projects[@]} -eq 0 ]; then
+            echo "::warning title=Sin pruebas de integración::$SVC_DIR no tiene proyecto de pruebas de integración"
+            echo "## ⚠️ $SVC: no tiene pruebas de integración" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for p in "${projects[@]}"; do
+            dotnet test "$p" -c Release \
+              --collect:"XPlat Code Coverage;Format=cobertura,opencover" \
+              --results-directory TestResults/integration \
+              --logger "trx;LogFilePrefix=integration" \
+              --logger "console;verbosity=normal"
+          done
+      - name: Informe de pruebas
+        if: always()
+        uses: dorny/test-reporter@v1
+        continue-on-error: true
+        with:
+          name: ${{ inputs.service }} · resultados integración
+          path: "TestResults/integration/*.trx"
+          reporter: dotnet-trx
+          fail-on-empty: false
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-results-${{ inputs.service }}
+          path: TestResults/integration
+          if-no-files-found: ignore
+
+  sast:
+    name: ${{ inputs.service }} · SAST (Semgrep)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    container:
+      image: semgrep/semgrep:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Análisis estático de seguridad
+        run: |
+          semgrep scan --config p/csharp --config p/owasp-top-ten \
+            --sarif --output semgrep.sarif --metrics off "$SVC_DIR" || true
+          python3 - <<'PY'
+          import json, os
+          runs = json.load(open("semgrep.sarif"))["runs"]
+          results = [r for run in runs for r in run.get("results", [])]
+          errors = [r for r in results if r.get("level") == "error"]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write(f"## 🛡️ {os.environ['SVC']}: SAST Semgrep\n\n")
+              fh.write(f"Hallazgos: **{len(results)}** (de severidad alta: **{len(errors)}**)\n\n")
+              if results:
+                  fh.write("| Regla | Fichero | Línea |\n|---|---|---|\n")
+                  for r in results[:20]:
+                      loc = r["locations"][0]["physicalLocation"]
+                      fh.write(f"| `{r['ruleId'].split('.')[-1]}` | `{loc['artifactLocation']['uri']}` | {loc['region']['startLine']} |\n")
+          raise SystemExit(1 if errors else 0)
+          PY
+      - name: Publicar resultados en Code scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep-${{ inputs.service }}
+
+  quality:
+    name: ${{ inputs.service }} · calidad y clean code
+    needs: [unit-tests, integration-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Clean code (dotnet format + reglas de .editorconfig)
+        env:
+          ENFORCE: ${{ inputs.enforce_clean_code }}
+        run: |
+          set +e
+          dotnet format "$SVC_DIR/src" --verify-no-changes --verbosity quiet --report format-report
+          code=$?
+          set -e
+          python3 - <<'PY'
+          import json, os, glob
+          report = glob.glob("format-report/*.json")
+          docs = json.load(open(report[0])) if report else []
+          changes = sum(len(d.get("FileChanges", [])) for d in docs)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write(f"## 🧹 {os.environ['SVC']}: clean code\n\n")
+              fh.write(f"Ficheros con problemas de estilo: **{len(docs)}** · incidencias: **{changes}**\n\n")
+              rules = {}
+              for d in docs:
+                  for c in d.get("FileChanges", []):
+                      rules[c.get("DiagnosticId", "?")] = rules.get(c.get("DiagnosticId", "?"), 0) + 1
+              if rules:
+                  fh.write("| Regla | Incidencias |\n|---|---:|\n")
+                  for k, v in sorted(rules.items(), key=lambda x: -x[1])[:15]:
+                      fh.write(f"| {k} | {v} |\n")
+          PY
+          if [ "$code" -ne 0 ] && [ "$ENFORCE" = "true" ]; then exit 1; fi
+          if [ "$code" -ne 0 ]; then echo "::warning title=Clean code::Hay problemas de formato (modo informe, no bloquea)"; fi
+
+      - name: Descargar resultados de las pruebas
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "*-results-${{ inputs.service }}"
+          path: TestResults
+        continue-on-error: true
+
+      - name: Quality gate de cobertura
+        run: python3 scripts/coverage_gate.py TestResults "${{ inputs.min_coverage }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: SonarCloud (solo si existe el secreto SONAR_TOKEN)
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_ORG: ${{ vars.SONAR_ORGANIZATION }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ] || [ -z "$SONAR_ORG" ]; then
+            echo "SonarCloud no configurado: se omite (ver docs/GUIA_EJECUCION.md)"
+            exit 0
+          fi
+          dotnet tool install --global dotnet-sonarscanner
+          dotnet sonarscanner begin /k:"${SONAR_ORG}_wsm-${SVC}" /o:"$SONAR_ORG" \
+            /d:sonar.token="$SONAR_TOKEN" /d:sonar.host.url="https://sonarcloud.io" \
+            /d:sonar.cs.opencover.reportsPaths="TestResults/**/coverage.opencover.xml" \
+            /d:sonar.qualitygate.wait=true
+          dotnet build "$SVC_DIR/src" -c Release
+          dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+
+  code-churn:
+    name: ${{ inputs.service }} · code churn
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Calcular code churn
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          {
+            echo "## 🔁 $SVC: code churn"
+            if [ -n "$BASE_REF" ]; then
+              echo "#### Cambios de esta PR"
+              bash scripts/code_churn.sh "$SVC_DIR" "origin/${BASE_REF}..HEAD"
+            fi
+            echo "#### Últimos 30 días"
+            bash scripts/code_churn.sh "$SVC_DIR"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: churn-${{ inputs.service }}
+          path: churn-*.csv
+
+  sbom:
+    name: ${{ inputs.service }} · SBOM y cambios de dependencias
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: anchore/sbom-action/download-syft@v0
+        id: syft
+
+      - name: Generar SBOM (CycloneDX y SPDX) de la versión actual
+        run: |
+          dotnet publish "$SVC_DIR/src" -c Release -o out/head
+          "${{ steps.syft.outputs.cmd }}" scan dir:out/head \
+            -o "cyclonedx-json=sbom-${SVC}.cdx.json" -o "spdx-json=sbom-${SVC}.spdx.json"
+          echo "## 📦 $SVC: SBOM con $(python3 -c "import json;print(len(json.load(open('sbom-${SVC}.cdx.json'))['components']))") componentes" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Detectar cambios de dependencias respecto a la rama base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add ../base "$BASE_SHA"
+          if [ -d "../base/$SVC_DIR/src" ]; then
+            dotnet publish "../base/$SVC_DIR/src" -c Release -o out/base
+            "${{ steps.syft.outputs.cmd }}" scan dir:out/base -o cyclonedx-json=sbom-base.cdx.json
+            python3 scripts/sbom_diff.py sbom-base.cdx.json "sbom-${SVC}.cdx.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "El servicio no existe en la rama base: todas sus dependencias son nuevas." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ inputs.service }}
+          path: sbom-*.json

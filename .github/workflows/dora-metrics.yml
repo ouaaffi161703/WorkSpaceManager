@@ -1,0 +1,53 @@
+# Calcula las métricas DORA y las publica en el resumen del workflow, como artefacto
+# y como comentario en la incidencia fija "Informe DORA".
+name: Métricas DORA
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"   # lunes a las 07:00 UTC
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Días a analizar"
+        default: "30"
+      service:
+        description: "Servicio (vacío = todos)"
+        default: ""
+  workflow_run:
+    workflows: ["CI", "Rollback"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dora:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: read
+      issues: write
+      pull-requests: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Calcular métricas DORA
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY" --days "${{ inputs.days || '30' }}" --markdown dora.md --json dora.json)
+          if [ -n "${{ inputs.service }}" ]; then args+=(--service "${{ inputs.service }}"); fi
+          python3 scripts/dora_metrics.py "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dora-metrics
+          path: dora.*
+      - name: Publicar en la incidencia "Informe DORA"
+        run: |
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --label dora-report --state open --json number --jq '.[0].number // empty')
+          if [ -z "$n" ]; then
+            n=$(gh issue create -R "$GITHUB_REPOSITORY" --title "📊 Informe DORA" --label dora-report \
+                  --body "Histórico de métricas DORA calculadas por el workflow Métricas DORA." | grep -oE '[0-9]+$')
+          fi
+          gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body-file dora.md

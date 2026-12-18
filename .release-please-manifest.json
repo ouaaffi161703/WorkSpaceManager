@@ -1,0 +1,8 @@
+{
+  "services/api-gateway": "1.0.0",
+  "services/booking": "1.0.0",
+  "services/space-management": "1.0.0",
+  "services/identity": "1.0.0",
+  "services/audit": "1.0.0",
+  "shared": "1.0.0"
+}

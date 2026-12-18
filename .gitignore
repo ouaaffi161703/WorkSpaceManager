@@ -155,3 +155,12 @@ coverage/
 *.swp
 *.swo
 *~
+
+# Herramientas y resultados de la CI local
+.tools/
+ci-local-out/
+TestResults/
+out/
+churn-*.csv
+sbom-*.json
+format-report/

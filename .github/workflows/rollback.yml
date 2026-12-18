@@ -1,0 +1,54 @@
+# Rollback manual de un servicio a una imagen anterior y cierre de los incidentes abiertos.
+# El despliegue queda registrado con type=rollback: el despliegue anterior cuenta como
+# cambio fallido (CFR) y el cierre de la incidencia marca el fin del MTTR.
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Servicio"
+        type: choice
+        options: [api-gateway, booking, space-management, identity, audit]
+        required: true
+      image_tag:
+        description: "Etiqueta de la imagen a restaurar (por ejemplo sha-abc1234 o 1.0.0)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    permissions:
+      contents: read
+      packages: write
+      deployments: write
+      pull-requests: read
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      service: ${{ inputs.service }}
+      type: rollback
+      image_tag: ${{ inputs.image_tag }}
+
+  close-incidents:
+    name: Cerrar incidentes del servicio
+    needs: rollback
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SVC: ${{ inputs.service }}
+      TAG: ${{ inputs.image_tag }}
+      DEPLOYMENT: ${{ needs.rollback.outputs.deployment_id }}
+    steps:
+      - name: Cerrar incidencias abiertas
+        run: |
+          issues=$(gh issue list -R "$GITHUB_REPOSITORY" --label incident --label "service:${SVC}" --state open --json number --jq '.[].number')
+          for n in $issues; do
+            gh issue close "$n" -R "$GITHUB_REPOSITORY" --reason completed \
+              --comment "✅ Servicio restaurado mediante rollback a \`${TAG}\` (despliegue ${DEPLOYMENT}). Smoke test superado."
+            echo "Incidencia #$n cerrada" >> "$GITHUB_STEP_SUMMARY"
+          done

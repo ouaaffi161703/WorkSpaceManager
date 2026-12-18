@@ -1,328 +1,206 @@
-name: CI/CD Pipeline
+# Orquestador de CI/CD del monorepo.
+#  1. Detecta qué servicios han cambiado (paths-filter).
+#  2. Revisa secretos en todo el repositorio y, en las PR, las dependencias nuevas.
+#  3. Lanza el pipeline reutilizable _service-ci.yml SOLO para los servicios afectados,
+#     cada uno en sus propios runners (aislamiento entre entregables).
+#  4. En main, despliega en producción los servicios que han pasado la CI (_deploy.yml).
+name: CI
 
 on:
-  push:
-    branches: [ main, develop ]
   pull_request:
-    branches: [ main ]
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      all_services:
+        description: "Ejecutar la CI de todos los servicios"
+        type: boolean
+        default: true
 
-env:
-  DOTNET_VERSION: '8.0.x'
-  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
-  DOTNET_NOLOGO: true
-  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Build and Test
+  changes:
+    name: Detectar cambios
     runs-on: ubuntu-latest
-    
-    services:
-      sqlserver:
-        image: mcr.microsoft.com/mssql/server:2022-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      services: ${{ steps.select.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            api-gateway:
+              - 'services/api-gateway/**'
+              - 'Directory.Build.props'
+              - '.github/workflows/_service-ci.yml'
+            booking:
+              - 'services/booking/**'
+              - 'shared/**'
+              - 'Directory.Build.props'
+              - '.github/workflows/_service-ci.yml'
+            space-management:
+              - 'services/space-management/**'
+              - 'shared/**'
+              - 'Directory.Build.props'
+              - '.github/workflows/_service-ci.yml'
+            identity:
+              - 'services/identity/**'
+              - 'shared/**'
+              - 'Directory.Build.props'
+              - '.github/workflows/_service-ci.yml'
+            audit:
+              - 'services/audit/**'
+              - 'shared/**'
+              - 'Directory.Build.props'
+              - '.github/workflows/_service-ci.yml'
+
+      - name: Seleccionar servicios
+        id: select
         env:
-          SA_PASSWORD: YourStrong@Passw0rd
-          ACCEPT_EULA: Y
-          MSSQL_PID: Developer
-        ports:
-          - 1433:1433
-        options: >-
-          --health-cmd "/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P YourStrong@Passw0rd -Q 'SELECT 1'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0  # Shallow clones should be disabled for better analysis
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Cache NuGet packages
-      uses: actions/cache@v3
-      with:
-        path: ~/.nuget/packages
-        key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}
-        restore-keys: |
-          ${{ runner.os }}-nuget-
-    
-    - name: Restore dependencies
-      run: dotnet restore
-    
-    - name: Build solution
-      run: dotnet build --configuration Release --no-restore
-    
-    - name: Run unit tests
-      run: |
-        dotnet test src/Tests/Unit/HeadlessDMS.Tests.Unit \
-          --configuration Release \
-          --no-build \
-          --verbosity normal \
-          --collect:"XPlat Code Coverage" \
-          --results-directory ./TestResults/Unit \
-          --logger trx
-    
-    - name: Run integration tests
-      run: |
-        dotnet test src/Tests/Integration/HeadlessDMS.Tests.Integration \
-          --configuration Release \
-          --no-build \
-          --verbosity normal \
-          --collect:"XPlat Code Coverage" \
-          --results-directory ./TestResults/Integration \
-          --logger trx
-      env:
-        ConnectionStrings__DefaultConnection: "Server=localhost,1433;Database=HeadlessDMS_Test;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=true;"
-        ConnectionStrings__Redis: "localhost:6379"
-    
-    - name: Merge coverage reports
-      run: |
-        dotnet tool install -g dotnet-reportgenerator-globaltool
-        reportgenerator \
-          -reports:"TestResults/**/coverage.cobertura.xml" \
-          -targetdir:"TestResults/Coverage" \
-          -reporttypes:"Cobertura;HtmlInline_AzurePipelines"
-    
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v3
-      with:
-        file: ./TestResults/Coverage/Cobertura.xml
-        flags: unittests
-        name: codecov-umbrella
-        fail_ci_if_error: false
-    
-    - name: Upload test results
-      uses: actions/upload-artifact@v3
-      if: always()
-      with:
-        name: test-results
-        path: TestResults/
-    
-    - name: Publish test results
-      uses: dorny/test-reporter@v1
-      if: always()
-      with:
-        name: Test Results
-        path: 'TestResults/**/*.trx'
-        reporter: dotnet-trx
+          CHANGED: ${{ steps.filter.outputs.changes }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            services='["api-gateway","booking","space-management","identity","audit"]'
+          else
+            services="$CHANGED"
+          fi
+          echo "services=$services" >> "$GITHUB_OUTPUT"
 
-  security:
-    name: Security Scan
+      - name: Resumen de cambios
+        env:
+          SERVICES: ${{ steps.select.outputs.services }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          {
+            echo "## 🔍 Detección de cambios"
+            echo ""
+            echo "Servicios afectados: \`$SERVICES\`"
+            echo ""
+            if [ -n "$BASE" ] && git cat-file -e "$BASE" 2>/dev/null; then
+              echo '```'
+              git diff --stat "$BASE" "$GITHUB_SHA" | tail -n 25
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  secret-scan:
+    name: Revisión de secretos (gitleaks)
     runs-on: ubuntu-latest
-    needs: test
-    
+    permissions:
+      contents: read
+      security-events: write
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Restore dependencies
-      run: dotnet restore
-    
-    - name: Run security scan
-      run: |
-        dotnet list package --vulnerable --include-transitive 2>&1 | tee security-scan.log
-        if grep -q "has the following vulnerable packages" security-scan.log; then
-          echo "Vulnerable packages found!"
-          exit 1
-        fi
-    
-    - name: Upload security scan results
-      uses: actions/upload-artifact@v3
-      if: always()
-      with:
-        name: security-scan
-        path: security-scan.log
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-  docker:
-    name: Docker Build
+      - name: Instalar gitleaks
+        env:
+          GITLEAKS_VERSION: "8.21.2"
+        run: |
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz gitleaks
+          ./gitleaks version
+
+      - name: Escanear historial (con baseline de secretos ya conocidos y rotados)
+        run: |
+          baseline=()
+          if [ -f .gitleaks-baseline.json ]; then baseline=(--baseline-path .gitleaks-baseline.json); fi
+          set +e
+          ./gitleaks git . --config .gitleaks.toml "${baseline[@]}" --redact --no-banner \
+            --report-format sarif --report-path gitleaks.sarif
+          code=$?
+          set -e
+          findings=$(python3 -c "import json;print(sum(len(r.get('results',[])) for r in json.load(open('gitleaks.sarif'))['runs']))")
+          {
+            echo "## 🔑 Revisión de secretos"
+            echo ""
+            echo "Secretos nuevos encontrados: **$findings** (los del baseline ya están rotados y documentados)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: Publicar resultados en Code scanning
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+  dependency-review:
+    name: Revisión de dependencias nuevas
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    needs: test
-    
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
-    
-    - name: Build Docker image
-      uses: docker/build-push-action@v5
-      with:
-        context: .
-        file: ./Dockerfile
-        push: false
-        tags: headlessdms:latest
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
-    
-    - name: Test Docker image
-      run: |
-        docker run --rm --entrypoint="" headlessdms:latest dotnet --version
-    
-    - name: Scan Docker image for vulnerabilities
-      uses: aquasecurity/trivy-action@master
-      with:
-        image-ref: 'headlessdms:latest'
-        format: 'sarif'
-        output: 'trivy-results.sarif'
-    
-    - name: Upload Trivy scan results
-      uses: github/codeql-action/upload-sarif@v2
-      if: always()
-      with:
-        sarif_file: 'trivy-results.sarif'
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: always
 
-  quality:
-    name: Code Quality
+  service-ci:
+    name: CI
+    needs: changes
+    if: needs.changes.outputs.services != '[]' && needs.changes.outputs.services != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    permissions:
+      contents: read
+      security-events: write
+      checks: write
+      pull-requests: read
+    uses: ./.github/workflows/_service-ci.yml
+    with:
+      service: ${{ matrix.service }}
+    secrets: inherit
+
+  ci-ok:
+    name: CI completada
+    if: always()
+    needs: [changes, secret-scan, dependency-review, service-ci]
     runs-on: ubuntu-latest
-    needs: test
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Cache SonarCloud packages
-      uses: actions/cache@v3
-      with:
-        path: ~/.sonar/cache
-        key: ${{ runner.os }}-sonar
-        restore-keys: ${{ runner.os }}-sonar
-    
-    - name: Install SonarCloud scanner
-      run: |
-        dotnet tool install --global dotnet-sonarscanner
-    
-    - name: Build and analyze
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      run: |
-        if [ -n "${{ secrets.SONAR_TOKEN }}" ]; then
-          dotnet-sonarscanner begin \
-            /k:"manudocman" \
-            /o:"your-org" \
-            /d:sonar.login="${{ secrets.SONAR_TOKEN }}" \
-            /d:sonar.host.url="https://sonarcloud.io" \
-            /d:sonar.cs.opencover.reportsPaths="TestResults/**/coverage.opencover.xml"
-          
-          dotnet build --configuration Release
-          
-          dotnet test --configuration Release \
-            --collect:"XPlat Code Coverage" \
-            --results-directory ./TestResults \
-            -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
-          
-          dotnet-sonarscanner end /d:sonar.login="${{ secrets.SONAR_TOKEN }}"
-        else
-          echo "SonarCloud token not configured, skipping analysis"
-        fi
+      - name: Comprobar resultado de todos los jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Resultados: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" = "failure" ] || [ "$r" = "cancelled" ]; then exit 1; fi
+          done
 
-  deploy-staging:
-    name: Deploy to Staging
-    runs-on: ubuntu-latest
-    needs: [test, security, docker, quality]
-    if: github.ref == 'refs/heads/develop'
-    environment: staging
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Deploy to staging
-      run: |
-        echo "Deploying to staging environment..."
-        # Add your staging deployment commands here
-        # Example: kubectl apply -f k8s/ --namespace=headlessdms-staging
-
-  deploy-production:
-    name: Deploy to Production
-    runs-on: ubuntu-latest
-    needs: [test, security, docker, quality]
-    if: github.ref == 'refs/heads/main'
-    environment: production
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Deploy to production
-      run: |
-        echo "Deploying to production environment..."
-        # Add your production deployment commands here
-        # Example: kubectl apply -f k8s/ --namespace=headlessdms-production
-
-  release:
-    name: Create Release
-    runs-on: ubuntu-latest
-    needs: [test, security, docker, quality]
-    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release]')
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-    
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: ${{ env.DOTNET_VERSION }}
-    
-    - name: Build release artifacts
-      run: |
-        dotnet publish src/Services/RepositoryService \
-          --configuration Release \
-          --output ./artifacts/RepositoryService \
-          --self-contained false
-    
-    - name: Create release
-      uses: actions/create-release@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: v${{ github.run_number }}
-        release_name: Release v${{ github.run_number }}
-        body: |
-          ## Changes in this Release
-          
-          ${{ github.event.head_commit.message }}
-          
-          ## Artifacts
-          
-          - Docker image: `headlessdms:v${{ github.run_number }}`
-          - Kubernetes manifests: Available in `k8s/` directory
-          
-          ## Installation
-          
-          See [README.md](README.md) for installation instructions.
-        draft: false
-        prerelease: false
-
+  deploy:
+    name: CD
+    needs: [changes, secret-scan, service-ci]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.service-ci.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    permissions:
+      contents: read
+      packages: write
+      deployments: write
+      pull-requests: read
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      service: ${{ matrix.service }}

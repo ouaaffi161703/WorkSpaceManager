@@ -349,7 +349,7 @@ curl -X POST "http://localhost:8080/realms/alpha-bank-realm/protocol/openid-conn
   -d "client_id=workspace-manager-web" \
   -d "grant_type=password" \
   -d "username=test.user@alphabank.gr" \
-  -d "password=yourpassword"
+  -d "password=<secret>"
 ```
 
 **Expected Response:**

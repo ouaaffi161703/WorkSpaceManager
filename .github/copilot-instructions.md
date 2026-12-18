@@ -445,14 +445,14 @@ var booking = await _context.Bookings
 // Development (appsettings.json)
 {
   "ConnectionStrings": {
-    "DefaultConnection": "Server=localhost;Database=WorkSpaceManager;User Id=sa;Password=!Famel1965;TrustServerCertificate=True;"
+    "DefaultConnection": "Server=localhost;Database=WorkSpaceManager;User Id=sa;Password=<secret>;TrustServerCertificate=True;"
   }
 }
 
 // Docker environment
 {
   "ConnectionStrings": {
-    "DefaultConnection": "Server=sqlserver;Database=WorkSpaceManager;User Id=sa;Password=!Famel1965;TrustServerCertificate=True;"
+    "DefaultConnection": "Server=sqlserver;Database=WorkSpaceManager;User Id=sa;Password=<secret>;TrustServerCertificate=True;"
   }
 }
 ```

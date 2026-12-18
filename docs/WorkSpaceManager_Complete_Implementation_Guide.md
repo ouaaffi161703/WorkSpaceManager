@@ -1620,7 +1620,7 @@ public class RabbitMqEventBus : IEventBus, IDisposable
             HostName = configuration["RabbitMQ:Host"] ?? "localhost",
             Port = int.Parse(configuration["RabbitMQ:Port"] ?? "5672"),
             UserName = configuration["RabbitMQ:Username"] ?? "guest",
-            Password = configuration["RabbitMQ:Password"] ?? "guest"
+            Password = <secret>"RabbitMQ:Password"] ?? "guest"
         };
 
         _connection = factory.CreateConnection();

@@ -1,0 +1,154 @@
+# Despliegue reutilizable de UN servicio en "producción".
+# - Publica la imagen en GitHub Container Registry (ghcr.io) con la versión y el SHA.
+# - Registra el despliegue en la Deployments API (entorno production-<servicio>) con un
+#   payload {service, type, version}. Esos registros son la fuente de las métricas DORA.
+# - Comprueba que la versión desplegada arranca y responde (smoke test).
+# En esta POC la "producción" es la etiqueta :production de la imagen en ghcr.io, que es
+# la que ejecuta el monitor (monitor.yml); en un entorno real este paso sería un
+# kubectl/az containerapp update contra el clúster.
+name: _deploy
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        required: true
+        type: string
+      type:
+        description: "deploy | hotfix | rollback"
+        required: false
+        type: string
+        default: deploy
+      image_tag:
+        description: "Solo para rollback: etiqueta de la imagen a restaurar (por ejemplo sha-abc1234)"
+        required: false
+        type: string
+        default: ""
+    outputs:
+      deployment_id:
+        value: ${{ jobs.deploy.outputs.deployment_id }}
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: ${{ inputs.service }} → producción (${{ inputs.type }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      deployments: write
+      pull-requests: read
+    outputs:
+      deployment_id: ${{ steps.create.outputs.id }}
+    env:
+      SVC: ${{ inputs.service }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar variables
+        id: vars
+        env:
+          INPUT_TYPE: ${{ inputs.type }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "IMAGE=ghcr.io/${owner}/wsm-${SVC}" >> "$GITHUB_ENV"
+          version=$(python3 -c "import json;print(json.load(open('.release-please-manifest.json')).get('services/${SVC}','0.0.0'))")
+          type="$INPUT_TYPE"
+          # Un cambio que llega desde una PR con la etiqueta "hotfix" se registra como hotfix
+          if [ "$type" = "deploy" ]; then
+            labels=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '.[].labels[].name' 2>/dev/null || true)
+            if echo "$labels" | grep -qx hotfix; then type=hotfix; fi
+          fi
+          if [ "$type" = "rollback" ]; then
+            [ -n "$IMAGE_TAG" ] || { echo "::error::Para un rollback indica image_tag"; exit 1; }
+            version="rollback:${IMAGE_TAG}"
+          fi
+          {
+            echo "version=$version"
+            echo "type=$type"
+            echo "short_sha=${GITHUB_SHA::7}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Registrar despliegue (Deployments API)
+        id: create
+        env:
+          TYPE: ${{ steps.vars.outputs.type }}
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          id=$(jq -n --arg ref "$GITHUB_SHA" --arg env "production-${SVC}" --arg svc "$SVC" \
+                 --arg type "$TYPE" --arg ver "$VERSION" \
+                 '{ref:$ref, environment:$env, auto_merge:false, required_contexts:[],
+                   production_environment:true, description:("\($type) \($svc) \($ver)"),
+                   payload:{service:$svc, type:$type, version:$ver}}' \
+               | gh api "repos/${GITHUB_REPOSITORY}/deployments" --input - --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          gh api "repos/${GITHUB_REPOSITORY}/deployments/${id}/statuses" \
+            -f state=in_progress -f log_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+          echo "## 🚀 Despliegue ${id}: ${TYPE} de ${SVC} (${VERSION}) en production-${SVC}" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/setup-buildx-action@v3
+        if: inputs.type != 'rollback'
+
+      - name: Construir y publicar imagen
+        if: inputs.type != 'rollback'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/${{ inputs.service }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:sha-${{ steps.vars.outputs.short_sha }}
+            ${{ env.IMAGE }}:${{ steps.vars.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ inputs.service }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.service }}
+
+      - name: Promocionar a producción
+        env:
+          SOURCE_TAG: ${{ inputs.type == 'rollback' && inputs.image_tag || format('sha-{0}', steps.vars.outputs.short_sha) }}
+        run: |
+          docker pull "${IMAGE}:${SOURCE_TAG}"
+          docker tag "${IMAGE}:${SOURCE_TAG}" "${IMAGE}:production"
+          docker push "${IMAGE}:production"
+          echo "Imagen en producción: ${IMAGE}:${SOURCE_TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test de la versión desplegada
+        run: |
+          mode=$(python3 -c "import json;print(json.load(open('services/${SVC}/service.json')).get('smokeTest','http'))")
+          docker run -d --name smoke -p 8080:8080 \
+            -e ASPNETCORE_ENVIRONMENT=Production -e Database__Provider=InMemory \
+            "${IMAGE}:production"
+          for _ in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health || true)
+            if [ "$mode" = "health" ] && [ "$code" = "200" ]; then break; fi
+            if [ "$mode" = "http" ] && [ "$code" != "000" ]; then break; fi
+            sleep 2
+          done
+          docker logs smoke | tail -n 20
+          echo "Smoke test ($mode): HTTP $code" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$mode" = "health" ] && [ "$code" != "200" ]; then exit 1; fi
+          if [ "$code" = "000" ]; then exit 1; fi
+
+      - name: Marcar despliegue como correcto
+        if: success()
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/deployments/${{ steps.create.outputs.id }}/statuses" \
+            -f state=success -f log_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null
+
+      - name: Marcar despliegue como fallido
+        if: failure() && steps.create.outputs.id != ''
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/deployments/${{ steps.create.outputs.id }}/statuses" \
+            -f state=failure -f log_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > /dev/null

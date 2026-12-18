@@ -616,7 +616,7 @@ services:
     image: mcr.microsoft.com/mssql/server:2019-latest
     environment:
       - ACCEPT_EULA=Y
-      - SA_PASSWORD=YourStrong@Passw0rd
+      - SA_PASSWORD=<secret>
     ports:
       - "1433:1433"
     volumes:
@@ -637,7 +637,7 @@ services:
       dockerfile: src/Services/BookingService/Dockerfile
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
-      - ConnectionStrings__DefaultConnection=Server=sqlserver;Database=WorkSpaceManager;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=True;
+      - ConnectionStrings__DefaultConnection=Server=sqlserver;Database=WorkSpaceManager;User Id=sa;Password=<secret>;TrustServerCertificate=True;
       - Keycloak__Authority=http://keycloak:8080
     ports:
       - "5001:80"
@@ -651,7 +651,7 @@ services:
       dockerfile: src/Services/SpaceManagementService/Dockerfile
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
-      - ConnectionStrings__DefaultConnection=Server=sqlserver;Database=WorkSpaceManager;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=True;
+      - ConnectionStrings__DefaultConnection=Server=sqlserver;Database=WorkSpaceManager;User Id=sa;Password=<secret>;TrustServerCertificate=True;
       - Keycloak__Authority=http://keycloak:8080
     ports:
       - "5002:80"

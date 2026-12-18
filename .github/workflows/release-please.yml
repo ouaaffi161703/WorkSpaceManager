@@ -1,0 +1,28 @@
+# Versionado semántico independiente por servicio a partir de Conventional Commits.
+# release-please abre una PR de release por servicio (CHANGELOG + version.txt) y, al
+# fusionarla, crea la etiqueta <servicio>-vX.Y.Z y la GitHub Release correspondiente.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      - name: Resumen
+        if: steps.release.outputs.releases_created == 'true'
+        env:
+          PATHS: ${{ steps.release.outputs.paths_released }}
+        run: |
+          echo "## 🏷️ Versiones publicadas: $PATHS" >> "$GITHUB_STEP_SUMMARY"

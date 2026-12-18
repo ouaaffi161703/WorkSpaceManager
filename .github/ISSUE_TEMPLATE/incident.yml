@@ -1,0 +1,36 @@
+name: Incidente en producción
+description: Registra una caída o degradación del servicio (alimenta CFR y MTTR)
+title: "[INCIDENTE] <servicio>: <síntoma>"
+labels: ["incident", "severity:critical"]
+body:
+  - type: dropdown
+    id: service
+    attributes:
+      label: Servicio afectado
+      options: [api-gateway, booking, space-management, identity, audit]
+    validations:
+      required: true
+  - type: input
+    id: deployment
+    attributes:
+      label: Despliegue sospechoso
+      description: "ID o SHA del despliegue de producción que lo ha provocado (ver Environments)"
+      placeholder: "deployment-id: 123456789 / deployment-sha: abc1234"
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severidad
+      options: [crítica, alta, media]
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impacto y síntomas
+    validations:
+      required: true
+  - type: textarea
+    id: resolution
+    attributes:
+      label: Resolución (rollback, hotfix…)
+      description: Se completa al cerrar la incidencia. El cierre marca el fin del tiempo de recuperación.

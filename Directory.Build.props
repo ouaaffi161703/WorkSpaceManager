@@ -1,0 +1,11 @@
+<Project>
+  <!-- Configuración común a todos los proyectos .NET del monorepo -->
+  <PropertyGroup>
+    <!-- Analizadores de calidad de .NET (reglas CAxxxx) con el conjunto recomendado -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <!-- Builds reproducibles en el pipeline -->
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+</Project>

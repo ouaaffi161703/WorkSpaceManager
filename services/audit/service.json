@@ -1,0 +1,7 @@
+{
+  "name": "audit",
+  "project": "src/AuditService.csproj",
+  "assembly": "WorkSpaceManager.AuditService",
+  "smokeTest": "http",
+  "owners": "@equipo-audit"
+}
