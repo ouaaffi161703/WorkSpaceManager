@@ -1,0 +1,7 @@
+{
+  "name": "space-management",
+  "project": "src/SpaceManagementService.csproj",
+  "assembly": "WorkSpaceManager.SpaceManagementService",
+  "smokeTest": "http",
+  "owners": "@equipo-space-management"
+}

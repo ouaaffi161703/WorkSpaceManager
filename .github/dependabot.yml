@@ -1,0 +1,13 @@
+version: 2
+updates:
+  - package-ecosystem: "nuget"
+    directories: ["/services/*/src", "/shared/*"]
+    schedule: { interval: "weekly" }
+    groups:
+      microsoft:
+        patterns: ["Microsoft.*", "System.*"]
+    commit-message: { prefix: "deps" }
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule: { interval: "weekly" }
+    commit-message: { prefix: "ci" }

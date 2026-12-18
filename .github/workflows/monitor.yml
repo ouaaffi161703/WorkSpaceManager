@@ -1,0 +1,89 @@
+# Monitor sintético de producción. Comprueba la imagen :production de cada servicio y,
+# si no responde, abre automáticamente una incidencia en GitHub Issues (ticketing).
+# La hora de apertura es la "alerta inicial" del MTTR. Si el servicio vuelve a responder
+# y hay una incidencia abierta detectada por el monitor, la cierra (restauración).
+name: Monitor de producción
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # cada hora
+  workflow_dispatch:
+    inputs:
+      service:
+        description: "Servicio a comprobar"
+        type: choice
+        options: [booking, api-gateway, space-management, identity, audit]
+        default: booking
+      simulate_failure:
+        description: "Simular una caída (para la demostración de CFR y MTTR)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      deployments: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SVC: ${{ inputs.service || 'booking' }}
+      SIMULATE: ${{ inputs.simulate_failure || false }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Comprobar salud del servicio en producción
+        id: health
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/wsm-${SVC}:production"
+          status=down
+          if [ "$SIMULATE" = "true" ]; then
+            echo "Caída simulada a petición del usuario"
+          elif docker pull -q "$image"; then
+            docker run -d --name prod -p 8080:8080 -e Database__Provider=InMemory "$image"
+            for _ in $(seq 1 30); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/health || true)
+              if [ "$code" = "200" ]; then status=up; break; fi
+              sleep 2
+            done
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "## 🩺 ${SVC}: ${status}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Abrir incidencia (alerta)
+        if: steps.health.outputs.status == 'down'
+        run: |
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --label incident --label "service:${SVC}" --state open --json number --jq 'length')
+          if [ "$open" != "0" ]; then echo "Ya hay una incidencia abierta"; exit 0; fi
+          dep=$(gh api "repos/${GITHUB_REPOSITORY}/deployments?environment=production-${SVC}&per_page=1" --jq '.[0] | "\(.id) \(.sha)"')
+          dep_id="${dep%% *}"; dep_sha="${dep##* }"
+          gh issue create -R "$GITHUB_REPOSITORY" \
+            --title "[INCIDENTE] ${SVC} no responde en producción" \
+            --label incident --label "severity:critical" --label "service:${SVC}" --label "auto-detected" \
+            --body "$(printf '%s\n' \
+              "Alerta generada por el monitor sintético (run ${GITHUB_RUN_ID})." \
+              "" \
+              "deployment-id: ${dep_id}" \
+              "deployment-sha: ${dep_sha:0:7}" \
+              "detected-at: $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              "" \
+              "Acción recomendada: ejecutar el workflow **Rollback** con la imagen anterior o publicar un hotfix.")"
+          echo "Incidencia abierta" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cerrar incidencias si el servicio se ha recuperado
+        if: steps.health.outputs.status == 'up'
+        run: |
+          for n in $(gh issue list -R "$GITHUB_REPOSITORY" --label incident --label "service:${SVC}" --label auto-detected --state open --json number --jq '.[].number'); do
+            gh issue close "$n" -R "$GITHUB_REPOSITORY" --reason completed --comment "✅ El monitor confirma que ${SVC} vuelve a responder."
+          done

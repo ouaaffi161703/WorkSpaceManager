@@ -1,0 +1,7 @@
+{
+  "name": "identity",
+  "project": "src/IdentityService.csproj",
+  "assembly": "WorkSpaceManager.IdentityService",
+  "smokeTest": "http",
+  "owners": "@equipo-identity"
+}

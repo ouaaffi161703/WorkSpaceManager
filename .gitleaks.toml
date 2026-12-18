@@ -1,0 +1,25 @@
+title = "WorkSpaceManager - reglas de secretos"
+
+# Reglas por defecto de gitleaks + reglas propias para .NET
+[extend]
+useDefault = true
+
+[[rules]]
+id = "dotnet-connection-string-password"
+description = "Contraseña en una cadena de conexión (appsettings, docker-compose, documentación)"
+regex = '''(?i)(?:password|pwd)\s*=\s*([^;"'\s<$`{][^;"'\s`]{5,})'''
+secretGroup = 1
+keywords = ["password", "pwd"]
+
+[[rules]]
+id = "jwt-signing-secret"
+description = "Clave de firma JWT o client secret en ficheros JSON"
+regex = '''(?i)"(?:secret|secretkey|signingkey|clientsecret)"\s*:\s*"([^"<]{16,})"'''
+secretGroup = 1
+keywords = ["secret", "signingkey"]
+
+[allowlist]
+description = "Marcadores de posición, credenciales por defecto de desarrollo y el propio baseline"
+regexTarget = "match"
+regexes = ['''(?i)(your[-_]|<secret>|<set-via-env>|\$\{\{|changeme|example|guest:guest|REDACTED)''', '''eyJ[A-Za-z0-9_-]+\.\.\.''']
+paths = ['''\.gitleaks-baseline\.json$''']

@@ -1,0 +1,7 @@
+{
+  "name": "api-gateway",
+  "project": "src/ApiGateway.csproj",
+  "assembly": "WorkSpaceManager.ApiGateway",
+  "smokeTest": "http",
+  "owners": "@equipo-api-gateway"
+}

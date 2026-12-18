@@ -330,7 +330,7 @@ curl -X POST "http://localhost:8080/realms/alpha-bank-realm/protocol/openid-conn
   -d "client_id=workspace-manager-web" \
   -d "grant_type=password" \
   -d "username=user1@alphabank.gr" \
-  -d "password=User@123"
+  -d "password=<secret>"
 ```
 
 ### 2. Validate Token
@@ -439,11 +439,11 @@ Create `.env` file:
 # Database
 DB_NAME=keycloak
 DB_USER=keycloak
-DB_PASSWORD=strong_password_here
+DB_PASSWORD=<secret>
 
 # Keycloak Admin
 ADMIN_USER=admin
-ADMIN_PASSWORD=strong_admin_password_here
+ADMIN_PASSWORD=<secret>
 
 # Hostname
 KEYCLOAK_HOSTNAME=auth.workspacemanager.com
@@ -452,7 +452,7 @@ KEYCLOAK_HOSTNAME=auth.workspacemanager.com
 SMTP_HOST=smtp.office365.com
 SMTP_PORT=587
 SMTP_USER=noreply@alphabank.gr
-SMTP_PASSWORD=smtp_password_here
+SMTP_PASSWORD=<secret>
 ```
 
 ---

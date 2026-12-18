@@ -1,0 +1,7 @@
+{
+  "name": "booking",
+  "project": "src/BookingService.csproj",
+  "assembly": "WorkSpaceManager.BookingService",
+  "smokeTest": "health",
+  "owners": "@equipo-booking"
+}

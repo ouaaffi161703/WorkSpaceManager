@@ -274,7 +274,7 @@ Each service requires an `appsettings.Production.json` file with production sett
 ```json
 {
   "ConnectionStrings": {
-    "DefaultConnection": "Server=production-sql-server;Database=WorkSpaceManager;User Id=app_user;Password=SecurePassword123!;TrustServerCertificate=true"
+    "DefaultConnection": "Server=production-sql-server;Database=WorkSpaceManager;User Id=app_user;Password=<secret>;TrustServerCertificate=true"
   },
   "Keycloak": {
     "Authority": "https://keycloak.production.com/realms/alpha-bank-realm",
