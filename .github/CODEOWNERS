@@ -1,12 +1,12 @@
 # Cada equipo revisa los cambios de su servicio; los cambios compartidos
 # necesitan la revisión de arquitectura. Sustituye los equipos por usuarios
 # reales de GitHub (por ejemplo @tu-usuario) si trabajas solo.
-/services/api-gateway/       @equipo-plataforma
-/services/booking/           @equipo-reservas
-/services/space-management/  @equipo-espacios
-/services/identity/          @equipo-identidad
-/services/audit/             @equipo-identidad
-/shared/                     @equipo-arquitectura
-/frontend/                   @equipo-frontend
-/.github/                    @equipo-plataforma
-/infra/                      @equipo-plataforma
+/services/api-gateway/       @ouaaffi161703
+/services/booking/           @ouaaffi161703
+/services/space-management/  @ouaaffi161703
+/services/identity/          @ouaaffi161703
+/services/audit/             @ouaaffi161703
+/shared/                     @ouaaffi161703
+/frontend/                   @ouaaffi161703
+/.github/                    @ouaaffi161703
+/infra/                      @ouaaffi161703
