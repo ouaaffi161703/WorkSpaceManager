@@ -12,6 +12,7 @@ RUN dotnet publish services/api-gateway/src/ApiGateway.csproj -c Release -o /app
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
 ENV ASPNETCORE_HTTP_PORTS=8080
+ENV Urls=http://+:8080
 EXPOSE 8080
 COPY --from=build /app/publish .
 # Usuario sin privilegios incluido en las imágenes oficiales de .NET 8
